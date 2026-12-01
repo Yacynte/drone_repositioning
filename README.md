@@ -1,13 +1,14 @@
 # drone_repositioning
 
-Vision-based fine repositioning for the ENGEL drone. Given a **target image** taken on an
-earlier flight, the system compares it with the live camera image and streams rotation and
-velocity corrections until the drone and gimbal see the scene the same way again, so a
-new capture can be compared pixel-for-pixel with the old one.
+This vision-based fine repositioning system for the ENGEL drone takes a **target image**
+from an earlier flight, compares it with the live camera image, and streams rotation and
+velocity corrections until the drone and gimbal see the scene the same way again. A new
+capture can then be compared pixel-for-pixel with the old one.
 
-It runs on the Jetson on board the drone and is started and fed by
-[DroneManager](https://github.com/Yacynte/DroneManager) (the `engel` mission), which flies the drone to the
-rough position and hands over to this system for the last metres and degrees.
+The system runs on the Jetson on board the drone and is started and driven by
+[DroneManager](https://github.com/Yacynte/DroneManager) (the `engel` mission). DroneManager
+flies the drone to the rough position, then hands over to this system for the last metres
+and degrees.
 
 - [How it works](#how-it-works)
 - [Working with DroneManager](#working-with-dronemanager)
@@ -40,15 +41,15 @@ flowchart LR
     DM -- "MAVLink: velocity + gimbal rates" --> PX4
 ```
 
-Two processes run on the Jetson:
+The work on the Jetson is split into two processes:
 
 1. **`ImageMatcher`** (C++, `src_cpp/`) owns the loop. It reads frames from the camera
    (`--mode live`) or a network stream (`--mode stream`). It writes the newest grayscale
-   frame into the shared-memory segment `single_frame_shm` and starts the Python
-   matcher itself.
+   frame into the shared-memory segment `single_frame_shm` and starts the Python matcher
+   itself.
 2. **`src_py/matches_onnx.py`** waits for a new frame, then:
-   - runs **SuperPoint** for keypoints and **LightGlue** to match them against the
-     target image, whose features are computed once at start-up;
+   - runs **SuperPoint** for keypoints and **LightGlue** to match them against the target
+     image, whose features it computes once at start-up;
    - filters the matches over a grid and refines them to sub-pixel accuracy with
      Lucas-Kanade;
    - writes them to the shared-memory segment `sp_sg_matches`.
@@ -59,20 +60,21 @@ Two processes run on the Jetson:
 For every new match set, ImageMatcher then:
 
 1. **Estimates the rotation** between the current view and the target from the matched
-   bearings (PNEC by default; `--rot-estimator nec|e` for the ablations).
+   bearings. PNEC is the default; `--rot-estimator nec|e` selects the alternative
+   estimators used in the ablations.
 2. **Estimates the translation error** from the matches once the rotation is removed:
    - `flow` (default): a signed fit of the matched points' remaining motion;
    - `ecc`: dense image alignment;
    - `parallax`: the earlier median-parallax gate.
 3. **Decides per axis whether it has settled**, using a median over a time window. A
-   settled axis gets zero command, so noise doesn't keep the drone moving.
+   settled axis gets zero command, so noise does not keep the drone moving.
 4. **Turns the errors into commands** with a saturating control law (`tanh` by default,
    or `linear`, `pd`, `pid`):
    - rotation rates up to 5 deg/s;
    - velocities up to 50 cm/s, with a limit on how fast the command can change.
 5. **Sends one UDP message per frame** to DroneManager (format below).
-6. **Arrival:** once both rotation and translation have held at the target for about
-   1 s, it saves an end image, sends the "arrived" message and exits.
+6. **Arrival:** once both rotation and translation have held at the target for about 1 s,
+   it saves an end image, sends the "arrived" message and exits.
 
 The method is described in detail in
 [docs/thesis_methodology_implementation.md](docs/thesis_methodology_implementation.md)
@@ -80,14 +82,14 @@ and [PNEC_explained.md](PNEC_explained.md).
 
 ## Working with DroneManager
 
-In normal use you never start ImageMatcher by hand: DroneManager's `engel` mission
+In normal operation ImageMatcher is not started by hand: DroneManager's `engel` mission
 (`src/dronemanager/missions/engel.py`) launches it over SSH, talks to it over UDP and
-stops it again. ImageMatcher itself doesn't know about DroneManager. It only reads its
+stops it again. ImageMatcher itself does not know about DroneManager: it only reads its
 command-line flags, listens for UDP commands, and answers whoever sent the last one.
 
 A test goes through these steps:
 
-1. **`engel-test-init`** (on the PC):
+1. **`engel-test-init`** (on the PC). DroneManager:
    - closes any previous test;
    - SSHes into the Jetson, `cd`s to the repo, activates `.venv` and starts
      `build/ImageMatcher` with the flags below;
@@ -101,17 +103,16 @@ A test goes through these steps:
    - ImageMatcher streams one correction per frame;
    - DroneManager turns them into velocity setpoints and gimbal rates.
 3. **End.** ImageMatcher sends a final message (arrived, stopped or timeout) and exits.
-   DroneManager holds position, closes the UDP channel and the SSH session, and kills
-   the process if it's still running.
+   DroneManager holds position, closes the UDP channel and the SSH session, and kills the
+   process if it is still running.
 
-ImageMatcher's own output is forwarded to DroneManager's debug log, prefixed
-`[ImageMatcher]`. DroneManager also logs a warning with the exit code if the process
-ends unexpectedly.
+ImageMatcher's own output goes to DroneManager's debug log, prefixed `[ImageMatcher]`.
+DroneManager also logs a warning with the exit code if the process ends unexpectedly.
 
 ### Configuration
 
-DroneManager's `config.json` holds the defaults for `test-init`, so it can be called
-without arguments:
+The defaults for `test-init` are stored in DroneManager's `config.json`, so the command
+can be called without arguments:
 
 ```json
 "plugin_settings": {
@@ -130,10 +131,10 @@ without arguments:
 ```
 
 - `extra_args` is passed straight to ImageMatcher, e.g. `["--control", "pid"]`.
-- The remote folder defaults to `/home/<ssh_user>/drone_repositioning`; set `home_dir`
-  to change it.
-- Keep the SSH password out of `config.json`, which is in git. Set the environment
-  variable before starting DroneManager:
+- The remote folder defaults to `/home/<ssh_user>/drone_repositioning`; set `home_dir` to
+  change it.
+- The SSH password is kept out of `config.json`, which is in git. It is read from an
+  environment variable set before starting DroneManager:
 
   ```powershell
   $env:ENGEL_SSH_PASSWORD = "..."
@@ -151,8 +152,8 @@ exec /home/dronetrekkers/drone_repositioning/build/ImageMatcher \
     --rtsp tcp://10.116.88.38:9000 --mode live --timer 90 --cmd_port 9020 <extra_args...>
 ```
 
-Each flag comes from a config key, and every key can be overridden for one call with
-the `engel-test-init` option of the same name (e.g. `engel-test-init --timeout 120`):
+Each flag comes from a config key. Every key can be overridden for one call with the
+`engel-test-init` option of the same name, e.g. `engel-test-init --timeout 120`:
 
 | ImageMatcher flag | Config key / `test-init` option | Default | Notes |
 |---|---|---|---|
@@ -163,27 +164,27 @@ the `engel-test-init` option of the same name (e.g. `engel-test-init --timeout 1
 | `--rtsp` | `stream` | `tcp://10.116.88.38:9000` | Only used with `--mode stream` |
 | `--mode` | `mode` | `live` | `live` = camera on the Jetson, `stream` = URL in `--rtsp` |
 | `--timer` | `timeout` | 90 | Seconds after `start` before ImageMatcher gives up with the *timeout* flag (`-3`) |
-| `--cmd_port` | `data_port` | 9020 | UDP port for commands and corrections. It's the same number on both sides: DroneManager binds it on the PC and sends to it on the Jetson |
+| `--cmd_port` | `data_port` | 9020 | UDP port for commands and corrections. It is the same number on both sides: DroneManager binds it on the PC and sends to it on the Jetson |
 | anything else | `extra_args` (config only) | `[]` | Appended unchanged, e.g. `["--control", "pid", "--trans-source", "ecc"]` |
 
-The connection itself uses `ip` (Jetson address), `ssh_user`, the password and
+The connection itself uses `ip` (the Jetson's address), `ssh_user`, the password and
 `home_dir` (default `/home/<ssh_user>/drone_repositioning`).
 
-Everything DroneManager doesn't pass runs with ImageMatcher's defaults (see
+Everything DroneManager does not pass runs with ImageMatcher's defaults (see
 [ImageMatcher flags](#imagematcher-flags)). That includes:
 
-- `--camera 0`.
-- `--log ~/drone_repositioning/data/`.
-- All the estimator and controller settings.
+- `--camera 0`;
+- `--log ~/drone_repositioning/data/`;
+- all the estimator and controller settings.
 
-To run an ablation from DroneManager, put its flags in `extra_args`. They're recorded
+Ablation runs from DroneManager pass their flags through `extra_args`; they are recorded
 in that run's `config_<stamp>.txt`.
 
 ### Commands (DroneManager CLI)
 
 | Command | What it does |
 |---|---|
-| `engel-test-init` | Closes any previous test, starts ImageMatcher on the Jetson over SSH, waits until it's running and opens the UDP channel. Every config value can be overridden, e.g. `--target_image ... --timeout 120`. `--capture_idx N` uses the reference image of capture N from the loaded capture file (looked up by name in `target_dir`); during a replay the current capture is used automatically. |
+| `engel-test-init` | Closes any previous test, starts ImageMatcher on the Jetson over SSH, waits until it is running and opens the UDP channel. Every config value can be overridden, e.g. `--target_image ... --timeout 120`. `--capture_idx N` uses the reference image of capture N from the loaded capture file (looked up by name in `target_dir`); during a replay the current capture is used automatically. |
 | `engel-test-start` | Sends `start`. Corrections now flow to the drone and gimbal, and a motion log is written. |
 | `engel-test-command <cmd>` | Sends `pause`, `resume`, `rotation_only`, `translation_only` or `stop`. |
 | `engel-test-stop` | Sends `stop`. The drone holds position and the test shuts down. |
@@ -204,7 +205,7 @@ During `engel-replay`, DroneManager does this on its own for every capture:
 1. It flies to the stored GPS position and points the gimbal roughly.
 2. It calls `test-init` and `test-start` with that capture's reference image.
 3. It waits for the final message, then takes the new capture. If the correction ended
-   with *stopped* or *timeout*, the capture is skipped.
+   with *stopped* or *timeout*, it skips the capture.
 
 ### UDP protocol (port 9020)
 
@@ -236,14 +237,14 @@ roll_rate,pitch_rate,yaw_rate,vx,vy,vz,flag
 | `-2` | **stopped**: `stop` command received | hold position, stop the test |
 | `-3` | **timeout**: `--timer` ran out | hold position, stop the test, skip the capture during replay |
 
-These values are defined twice: `kFlag*` in `src_cpp/main.cpp` and `FLAG_*` in
-DroneManager's `engel.py`. Keep them in sync.
+These values are defined in two places, `kFlag*` in `src_cpp/main.cpp` and `FLAG_*` in
+DroneManager's `engel.py`, and must be kept in sync.
 
 ## Setup
 
 ### Jetson: build ImageMatcher
 
-Requires OpenCV, Eigen3 and CMake.
+Requirements: OpenCV, Eigen3 and CMake.
 
 ```bash
 git clone --recursive <this repo> ~/drone_repositioning
@@ -256,8 +257,8 @@ make -j$(nproc)          # -> build/ImageMatcher
 ### Jetson: Python environment
 
 DroneManager runs ImageMatcher from `~/drone_repositioning` with `.venv` activated, and
-ImageMatcher calls `python3` from it. Pick the `onnxruntime-gpu` wheel that matches your
-JetPack and Python version:
+ImageMatcher calls `python3` from it. The `onnxruntime-gpu` wheel must match the JetPack
+and Python version:
 
 ```bash
 python3 -m venv ~/drone_repositioning/.venv
@@ -269,10 +270,10 @@ pip install <onnxruntime_gpu wheel> -r requirements-cuda.txt
 pip install cuda-python    # for the TensorRT engines (or pycuda)
 ```
 
-The `tensorrt` Python package and `trtexec` come with JetPack. If the venv can't see
-`tensorrt`, create it with `--system-site-packages`.
+The `tensorrt` Python package and `trtexec` come with JetPack. If the venv cannot see
+`tensorrt`, it has to be created with `--system-site-packages`.
 
-Other one-time settings:
+One-time system settings on the Jetson:
 
 ```bash
 sudo timedatectl set-ntp on      # log timestamps are compared with DroneManager's
@@ -282,10 +283,9 @@ echo 'options usbcore autosuspend=-1' | sudo tee /etc/modprobe.d/usb-autosuspend
 
 ### Models: export on the PC, build engines on the Jetson
 
-The models are exported to ONNX on a PC, because torch and LightGlue are easier to
-install there and ONNX doesn't depend on the Python or PyTorch version. The TensorRT
-engines are then built on the Jetson, because they're tied to its GPU and TensorRT
-version.
+The models are exported to ONNX on a PC, where torch and LightGlue are easier to install;
+ONNX does not depend on the Python or PyTorch version. The TensorRT engines are then built
+on the Jetson, because they are tied to its GPU and TensorRT version.
 
 **1. PC, one-time:**
 
@@ -304,13 +304,13 @@ python -m venv .venv-export
 This writes `weights/superpoint_640x480_k512.onnx` and
 `weights/lightglue_640x480_k512.onnx`:
 
-- **SuperPoint:** fixed 640×480 input and exactly 512 keypoints, spread over a 4×4
-  grid inside the model.
+- **SuperPoint:** fixed 640×480 input and exactly 512 keypoints, spread over a 4×4 grid
+  inside the model.
 - **LightGlue:** fixed 512×512.
 
-Faster variants: `--keypoints 256` (LightGlue cost grows with K²), `--height 360`
-(fits the 16:9 camera) and `--layers 6`. Check the accuracy (settle-px noise in the
-logs) after any change.
+Faster variants are `--keypoints 256` (LightGlue's cost grows with K²), `--height 360`
+(fits the 16:9 camera) and `--layers 6`. The accuracy (settle-px noise in the logs) should
+be re-checked after any change.
 
 **3. Jetson, build the engines** with the same numbers:
 
@@ -319,8 +319,8 @@ sudo nvpmodel -m 0 && sudo jetson_clocks       # full clocks
 scripts/build_trt_engines.sh 640 480 512       # W H K [fp16|fp32]
 ```
 
-This writes `weights/trt/superpoint.engine` and `weights/trt/lightglue.engine` and
-prints the GPU time of each model. `matches_onnx.py` uses them automatically and logs
+This writes `weights/trt/superpoint.engine` and `weights/trt/lightglue.engine` and prints
+the GPU time of each model. `matches_onnx.py` uses them automatically and logs
 `TensorRT (native engine)` at start-up.
 
 Other ways to run the matcher:
@@ -330,12 +330,12 @@ Other ways to run the matcher:
 
 ### Target images
 
-The target must be on the Jetson. Its path is relative to `~/drone_repositioning`:
+The target image must be on the Jetson. Its path is relative to `~/drone_repositioning`:
 
 - `--target_image` gives a single file.
 - With `--capture_idx`, DroneManager looks up the image by name in `targets/`.
 
-Copy targets from DroneManager:
+Targets are copied over from DroneManager:
 
 ```
 engel-ssh-copy to <local folder> targets --ssh_password ...
@@ -343,15 +343,16 @@ engel-ssh-copy to <local folder> targets --ssh_password ...
 
 ## Running it without DroneManager
 
-Directly, then send commands with any UDP tool (e.g. `src_test_py/flagctl.py`):
+For bench tests, ImageMatcher can be run directly, with commands sent from any UDP tool
+(e.g. `src_test_py/flagctl.py`):
 
 ```bash
 cd ~/drone_repositioning && source .venv/bin/activate
 ./build/ImageMatcher --mode live --target targets/target.png --timer 90
 ```
 
-With the launcher, which also starts the command console (`flagctl.py`, in tmux) and the
-relay to the Unreal Engine simulation (`receive_msg.py`):
+Alternatively, the launcher also starts the command console (`flagctl.py`, in tmux) and
+the relay to the Unreal Engine simulation (`receive_msg.py`):
 
 ```bash
 python src_test_py/launchRepositioning.py --mode live --target target_lab3.png
@@ -381,20 +382,20 @@ tmux attach -t flagctl
 
 ## Outputs and logs
 
-Each run writes, in `--log` (default `~/drone_repositioning/data/`), with one shared
-timestamp:
+Each run writes these files to `--log` (default `~/drone_repositioning/data/`), all with
+the same timestamp:
 
 | File | Content |
 |---|---|
 | `log_<stamp>.txt` | Text log of ImageMatcher and the Python matcher (`[python]` lines, including per-stage timings) |
 | `dataLog_<stamp>.csv` | Per-frame estimates, gate decisions and commands |
-| `config_<stamp>.txt` | The settings of the run (for grouping ablation results) |
+| `config_<stamp>.txt` | The settings of the run, used to group ablation results |
 | `matches_<stamp>.npz` | Last match set sent to C++ |
 | `images/` | Saved camera frames, including `imageEnd<stamp>.png` at arrival |
 
-Copy them back with `engel-ssh-copy from <local folder> data`, and plot them with
-`plot_results.py`. DroneManager also writes its own `motion_log_*.csv` (drone and gimbal
-pose) in its `engel_data_captures` log folder while a test runs.
+The logs are copied back with `engel-ssh-copy from <local folder> data` and plotted with
+`plot_results.py`. While a test runs, DroneManager also writes its own `motion_log_*.csv`
+(drone and gimbal pose) in its `engel_data_captures` log folder.
 
 ## Repository layout
 
@@ -411,15 +412,15 @@ pose) in its `engel_data_captures` log folder while a test runs.
 
 ## Troubleshooting
 
-- **`test-init` says "No SSH password".** Set `ENGEL_SSH_PASSWORD` before starting
-  DroneManager, or pass `--ssh_password`.
-- **"ImageMatcher exited right after launch".** Look at the end of the newest
-  `log_*.txt` on the Jetson. Common causes are a wrong target path, a camera that can't
-  be opened, or port 9020 still in use by an old run (`pkill ImageMatcher`).
-- **No corrections arrive after `test-start`.** Check that the PC firewall allows
-  incoming UDP on port 9020; DroneManager listens on it.
-- **Matching is slow.** Check the `[python] timing ...` lines. If the log doesn't
-  mention `TensorRT`, build the engines (see above) and check `nvpmodel` and
-  `jetson_clocks`.
-- **The engine won't load ("built with another TensorRT version").** Rebuild it with
-  `scripts/build_trt_engines.sh` on that Jetson after every JetPack update.
+- **`test-init` reports "No SSH password".** `ENGEL_SSH_PASSWORD` was not set before
+  starting DroneManager; alternatively, `--ssh_password` can be passed.
+- **"ImageMatcher exited right after launch".** The end of the newest `log_*.txt` on the
+  Jetson shows the reason. The usual causes are a wrong target path, a camera that cannot be opened,
+  or port 9020 still in use by an old run (`pkill ImageMatcher`).
+- **No corrections arrive after `test-start`.** The PC firewall must allow incoming UDP on
+  port 9020, where DroneManager listens.
+- **Matching is slow.** The `[python] timing ...` lines show the time per stage. If the log
+  does not mention `TensorRT`, the engines are missing (see above); the `nvpmodel` and
+  `jetson_clocks` settings should also be checked.
+- **The engine does not load ("built with another TensorRT version").** Engines have to be
+  rebuilt with `scripts/build_trt_engines.sh` on the Jetson after every JetPack update.
