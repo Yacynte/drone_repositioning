@@ -10,7 +10,7 @@ include_/
 __pycache__/
 build_debug/
 /data
-LightGlue*
+# LightGlue*
 targets_sim_old/*
 weights_old/*
 # !weights/lightglue_patched.onnx
