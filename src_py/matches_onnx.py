@@ -22,14 +22,19 @@ import time
 import argparse
 import sys
 import signal
-import onnxruntime as ort
+from pathlib import Path
+try:
+    import onnxruntime as ort
+except ImportError:  # TensorRT-only setup
+    ort = None
 
 # The CUDA 13 / cuDNN 9 runtime comes as pip packages (onnxruntime-gpu[cuda,cudnn]) under
 # site-packages/nvidia/..., which the dynamic loader does not search. Without this the
 # CUDA provider fails to load (libcublasLt.so.13 not found) and ONNX Runtime silently
 # falls back to CPU (LightGlue ~320 ms instead of a few ms).
 try:
-    ort.preload_dlls()
+    if ort is not None:
+        ort.preload_dlls()
 except Exception as e:  # older onnxruntime or no CUDA packages: CPU fallback still works
     print(f"onnxruntime.preload_dlls() failed: {e}")
 from multiprocessing import shared_memory
@@ -39,7 +44,11 @@ class FeatureMatcherONNX:
     # segments, and extracts+caches SuperPoint features for target_image_path (see
     # set_target()). shm_name must match the segment name RtspReader was constructed
     # with on the C++ side.
-    def __init__(self, target_image_path, shm_name="single_frame_shm"):
+    REPO_DIR = Path(__file__).resolve().parent.parent
+    WEIGHTS_DIR = REPO_DIR / "weights"
+
+    def __init__(self, target_image_path, shm_name="single_frame_shm", backend="auto",
+                 sp_model=None, lg_model=None):
         self.running = True
         # Set from --save-matches: .npz file overwritten with every match set sent
         # to C++ (see _save_last_matches). None disables saving.
@@ -50,11 +59,8 @@ class FeatureMatcherONNX:
         self.WIDTH = 1920
         self.HEIGHT = 1080
 
-        self.superpointWidth = 640
-        self.superpointHeight = 480
-
-        self.ratio_height = self.HEIGHT / self.superpointHeight
-        self.ratio_width = self.WIDTH / self.superpointWidth
+        # Keypoints scoring at or below this are empty slots of the static SuperPoint model
+        self.DETECTION_THRESHOLD = 0.0005
 
         # ── Matches shared memory setup (Kept identical to yours) ────────────────
         self.SHM_NAME_MATCHES = "sp_sg_matches"
@@ -83,16 +89,46 @@ class FeatureMatcherONNX:
         self.buf_frames = self.shm_frames.buf
         self.last_processed_frame_id = -1
 
-        # ── ONNX Runtime Session with TensorRT Provider ─────────────────────────
-        # NOTE: hardcoded absolute paths (including the "user" account name) rather
-        # than a path relative to this script or an expanded "~" like the C++ side
-        # uses (see expandUser() in Utils.cpp) — will break if deployed under a
-        # different username or install location.
-        self.sp_session = self.get_session("/home/user/drone_repositioning/weights/superpoint.onnx", provider="auto")
-        self.lg_session = self.get_session("/home/user/drone_repositioning/weights/lightglue_patched.onnx", provider="auto")
+        # ── Inference sessions ──────────────────────────────────────────────────
+        self.sp_session, self.lg_session = self._load_models(backend, sp_model, lg_model)
+
+        # SuperPoint input size and keypoint count come from the models, so the
+        # export settings only live in one place.
+        _, _, sp_h, sp_w = self.sp_session.get_inputs()[0].shape
+        self.superpointHeight, self.superpointWidth = (sp_h, sp_w) if isinstance(sp_h, int) else (480, 640)
+        self.ratio_height = self.HEIGHT / self.superpointHeight
+        self.ratio_width = self.WIDTH / self.superpointWidth
+        lg_k = self.lg_session.get_inputs()[0].shape[1]
+        self.NUM_KP = lg_k if isinstance(lg_k, int) else self.MAX_KP_MATCHES
+        print(f"[FeatureMatcher] SuperPoint input {self.superpointWidth}x{self.superpointHeight}, "
+              f"LightGlue K={self.NUM_KP}", flush=True)
 
         # Extract and cache target features — call again to switch target
         self.set_target(target_image_path)
+
+    # Picks TensorRT engines (weights/trt/*.engine, built on the Jetson with
+    # scripts/build_trt_engines.sh) when present, else ONNX Runtime. Explicit model
+    # paths decide by extension: .engine -> TensorRT, .onnx -> ONNX Runtime.
+    def _load_models(self, backend, sp_model, lg_model):
+        trt_dir = self.WEIGHTS_DIR / "trt"
+        engines = (trt_dir / "superpoint.engine", trt_dir / "lightglue.engine")
+        if sp_model is None and lg_model is None:
+            use_trt = backend == "trt" or (backend == "auto" and all(e.exists() for e in engines))
+            if use_trt:
+                sp_model, lg_model = engines
+            else:
+                sp_model = self.WEIGHTS_DIR / "superpoint.onnx"
+                lg_model = self.WEIGHTS_DIR / "lightglue_patched.onnx"
+        sessions = []
+        for path in (Path(sp_model), Path(lg_model)):
+            if path.suffix == ".engine":
+                from trt_runner import TRTSession
+                session = TRTSession(str(path))
+            else:
+                session = self.get_session(str(path), provider="auto")
+            print(f"[FeatureMatcher] {path.name}: {session.get_providers()}", flush=True)
+            sessions.append(session)
+        return sessions
 
     # Builds an onnxruntime InferenceSession for model_path with the requested
     # execution provider. "auto" prefers CUDA when available, else falls back to
@@ -203,7 +239,7 @@ class FeatureMatcherONNX:
         tensor = tensor[None, None]  # (1,1,H,W)
 
         (self.target_kpts, self.target_desc, self.target_scores, self.target_mask, 
-                            self.target_num_keypoints) = self.pad_superpoint(*self.sp_session.run(None, {'image': tensor}))
+                            self.target_num_keypoints) = self.pad_superpoint(*self.sp_session.run(["keypoints", "descriptors", "scores"], {'image': tensor}))
 
     def _select_keypoints(self, kpts, scores, budget, rows=4, cols=4):
         """
@@ -252,15 +288,16 @@ class FeatureMatcherONNX:
             n       int
         """
 
-        max_keypoints = self.MAX_KP_MATCHES
+        max_keypoints = self.NUM_KP
         # SuperPoint returns keypoints in raster order (top rows first), so keeping the
         # first MAX would only ever use the top ~40% of the image. Pick the budget by
         # score, spread over the image, strongest first.
         keep = self._select_keypoints(kpts[0], scores[0], max_keypoints)
         kpts, desc, scores = kpts[:, keep, :], desc[:, keep, :], scores[:, keep]
-        n = kpts.shape[1]
+        # Sorted strongest first; the static model fills unused slots with score 0
+        n = int(np.count_nonzero(scores[0] > self.DETECTION_THRESHOLD))
 
-        pad = max_keypoints - n
+        pad = max_keypoints - kpts.shape[1]
 
         if pad > 0:
             kpts = np.pad(
@@ -463,16 +500,16 @@ class FeatureMatcherONNX:
                 lap("resize")
                 # Step 1: extract current frame features
                 (kpts0, desc0, scores0, cur_mask,
-                                            cur_num_keypoints) = self.pad_superpoint(*self.sp_session.run(None, {'image': cur_tensor}))
+                                            cur_num_keypoints) = self.pad_superpoint(*self.sp_session.run(["keypoints", "descriptors", "scores"], {'image': cur_tensor}))
                 lap("superpoint")
                 # Step 2: match against cached target features
-                outputs = self.lg_session.run(None, {
+                outputs = self.lg_session.run(["matches0", "matching_scores0"], {
                     'kpts0':   kpts0,   'desc0':   desc0,   'scores0': scores0,
                     'kpts1':   self.target_kpts, 'desc1':   self.target_desc, 'scores1': self.target_scores })
 
                 lap("lightglue")
                 matches0 = outputs[0][0]   # [N]
-                scores0  = outputs[2][0]   # [N]
+                scores0  = outputs[1][0]   # [N]
 
                 valid = (
                     (np.arange(len(matches0)) < cur_num_keypoints) &
@@ -575,6 +612,10 @@ if __name__ == "__main__":
     parser.add_argument('--target', default="/home/user/drone_repositioning/targets/Capture_001.png")
     parser.add_argument('--save-matches', default=None,
                         help="overwrite this .npz file with every match set sent to C++")
+    parser.add_argument('--backend', choices=["auto", "trt", "onnx"], default="auto",
+                        help="auto: TensorRT engines in weights/trt if present, else ONNX Runtime")
+    parser.add_argument('--sp-model', default=None, help="SuperPoint .engine or .onnx (overrides --backend)")
+    parser.add_argument('--lg-model', default=None, help="LightGlue .engine or .onnx (overrides --backend)")
     parser.add_argument('--no-lk', action='store_true',
                         help="skip the Lucas-Kanade sub-pixel refinement (ablation)")
     args = parser.parse_args()
@@ -583,7 +624,8 @@ if __name__ == "__main__":
     # run()'s finally block still releases the shared memory.
     signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(0))
 
-    matcher = FeatureMatcherONNX(target_image_path=args.target)
+    matcher = FeatureMatcherONNX(target_image_path=args.target, backend=args.backend,
+                                 sp_model=args.sp_model, lg_model=args.lg_model)
     matcher.save_path = args.save_matches
     matcher.lk_refine = not args.no_lk
     print(f"[FeatureMatcher] LK refinement: {'on' if matcher.lk_refine else 'off'}", flush=True)

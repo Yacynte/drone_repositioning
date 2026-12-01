@@ -1641,8 +1641,8 @@ TranslationFit ImageMatcher::fitEcc(const Eigen::Matrix3d& Rm, const cv::Mat& fr
     cv::Mat W = cv::Mat::eye(2, 3, CV_32F);
     double cc = 0;
     try {
-        cc = cv::findTransformECCWithMask(tmpl, cur, mask, cv::noArray(), W, cv::MOTION_AFFINE,
-                 cv::TermCriteria(cv::TermCriteria::COUNT + cv::TermCriteria::EPS, 50, 1e-5), 5);
+        cc = cv::findTransformECC(tmpl, cur, W, cv::MOTION_AFFINE,
+                 cv::TermCriteria(cv::TermCriteria::COUNT + cv::TermCriteria::EPS, 50, 1e-5), mask, 5);
     } catch (const cv::Exception&) {
         return f;   // did not converge
     }

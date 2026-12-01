@@ -1,0 +1,13 @@
+# PC-side environment for exporting SuperPoint + LightGlue to ONNX (src_py/export_models.py).
+# The ONNX files are independent of this Python/PyTorch version: export here, copy to the
+# Jetson, build the TensorRT engines there (scripts/build_trt_engines.sh).
+#   python -m venv .venv-export
+#   .venv-export\Scripts\pip install torch --index-url https://download.pytorch.org/whl/cpu
+#   .venv-export\Scripts\pip install -r requirements-export.txt
+torch>=2.5
+lightglue @ git+https://github.com/cvg/LightGlue.git
+onnx>=1.16
+onnxscript>=0.2      # needed by the dynamo exporter used for LightGlue
+onnxruntime>=1.18    # only for the check after export
+numpy
+opencv-python-headless

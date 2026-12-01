@@ -840,32 +840,32 @@ int main(int argc, char** argv) {
     SlewLimit3 transCmdSlew(kCmdMaxRatePerSec_Trans);
     double arrivalTime = 0.0;
 
+    // Last field of a final message, tells the controller why repositioning ended.
+    // Keep in sync with FLAG_* in DroneManager's missions/engel.py.
+    constexpr int kFlagArrived = -1;  // held the target position, done
+    constexpr int kFlagStopped = -2;  // stop command received
+    constexpr int kFlagTimeout = -3;  // --timer ran out before reaching the target
+    auto sendFinal = [&](int flag) {
+        std::stringstream ss;
+        ss << "0,0,0,0,0,0," << flag << "\n";
+        if (!client.SendMetadata(ss.str())) {
+            appLogger.log("main", "error: Could not send final message with flag " + std::to_string(flag));
+        }
+    };
+
     // Main repositioning loop: wait for start, process frames, and send commands.
     double start_time = AlgoLogger::nowWallSec();
     while (!complete) {
         double currentTime = AlgoLogger::nowWallSec();
         if (client.stopRepositioning.load()) {
             appLogger.log("main", "Received command to stop repositioning");
-            std::stringstream ss;
-            // std::stringstream ss;
-            ss << 0 << "," << 0 << "," << 0 << "," << 0 << "," << 0 << "," << 0 << "," << "-1" << "\n";
-            std::string data_to_send = ss.str();
-            if (!client.SendMetadata(data_to_send)){
-                appLogger.log("main", "error: Could not send Stop command");
-            }
+            sendFinal(kFlagStopped);
             break;
         }
         if (currentTime - start_time > timer){
             if (hasStarted){
                 appLogger.log("main", "Drone Repositioning Timed Out");
-                std::stringstream ss;
-                // reader.sendStopSignal();
-                // std::stringstream ss;
-                ss << 0 << "," << 0 << "," << 0 << "," << 0 << "," << 0 << "," << 0 << "," << "-1" << "\n";
-                std::string data_to_send = ss.str();
-                if (!client.SendMetadata(data_to_send)){
-                    appLogger.log("main", "error: Could not send Stop command");
-                }
+                sendFinal(kFlagTimeout);
                 complete = true;
                 break;
             }
@@ -1032,12 +1032,7 @@ int main(int argc, char** argv) {
             appLogger.log("main", "Maintained target position for 2 seconds, stopping repositioning");
             // Save the end image before the -1 command: the controller may kill us once it gets it.
             reader.saveEndImage();
-            std::stringstream ss;
-            ss << 0 << "," << 0 << "," << 0 << "," << 0 << "," << 0 << "," << 0 << "," << "-1" << "\n";
-            std::string data_to_send = ss.str();
-            if (!client.SendMetadata(data_to_send)){
-                appLogger.log("main", "error: Could not send Stop command");
-            }
+            sendFinal(kFlagArrived);
             complete = true;
         }
 
