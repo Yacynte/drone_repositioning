@@ -443,11 +443,7 @@ bool openCapture(const std::string& mode,
             }
 
             // Re-apply your capture settings
-            cap.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M','J','P','G'));
-            cap.set(cv::CAP_PROP_FRAME_WIDTH,  1920);
-            cap.set(cv::CAP_PROP_FRAME_HEIGHT, 1080);
-            cap.set(cv::CAP_PROP_FPS,          30);
-            cap.set(cv::CAP_PROP_BUFFERSIZE,   4);
+            applyCaptureSettings(cap, 1920, 1080);  // same settings as the camera search
 
             // Flush stale frames
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -630,6 +626,16 @@ int main(int argc, char** argv) {
     const std::string cameraRequest = getStr(flags, "--camera", "auto");
     const int imgHeightFlag = getInt(flags, "--imgHeight", 1080);
     const int imgWidthFlag = getInt(flags, "--imgWidth", 1920);
+    // Optional camera settings; off by default because they stopped the UltraSemi camera
+    // from delivering frames with the Jetson's OpenCV (see CameraFinder.h)
+    captureSettings().fps = getInt(flags, "--cam-fps", 0);
+    captureSettings().bufferSize = getInt(flags, "--cam-buffers", 0);
+    // --camera-test 1: try each capture settings variant on the camera, print the results, exit
+    if (getInt(flags, "--camera-test", 0) != 0) {
+        const bool ok = diagnoseCamera(cameraRequest, imgWidthFlag, imgHeightFlag,
+                                       [](const std::string& line) { std::cout << line << std::endl; });
+        return ok ? 0 : 1;
+    }
     // --list-cameras 1: print which cameras work, then exit (no logs, no network)
     if (getInt(flags, "--list-cameras", 0) != 0) {
         const std::string found = findCamera(cameraRequest, imgWidthFlag, imgHeightFlag,

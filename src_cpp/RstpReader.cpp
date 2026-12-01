@@ -1,4 +1,5 @@
 #include "RtspReader.h"
+#include "CameraFinder.h"
 #include "Utils.h"
 // When unreal_test is true and url contains "tcp", parses "tcp <ip> <port>" out of
 // url and opens a TCP connection now (frames are pulled later by TcpReaderLoop()).
@@ -362,11 +363,7 @@ void RtspReader::DroneReaderLoop(){
         }
 
         // Re-apply your capture settings
-        cap->set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M','J','P','G'));
-        cap->set(cv::CAP_PROP_FRAME_WIDTH,  1920);
-        cap->set(cv::CAP_PROP_FRAME_HEIGHT, 1080);
-        cap->set(cv::CAP_PROP_FPS,          30);
-        cap->set(cv::CAP_PROP_BUFFERSIZE,   4);
+        applyCaptureSettings(*cap, width_, height_);  // same settings as the camera search
 
         // Flush stale frames
         std::this_thread::sleep_for(std::chrono::milliseconds(500));

@@ -65,6 +65,72 @@ std::vector<std::string> cameraCandidates(const std::string& request) {
     return list;
 }
 
+CaptureSettings& captureSettings() {
+    static CaptureSettings settings;
+    return settings;
+}
+
+void applyCaptureSettings(cv::VideoCapture& cap, int width, int height, const CaptureSettings& s) {
+    cap.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
+    cap.set(cv::CAP_PROP_FRAME_WIDTH, width);
+    cap.set(cv::CAP_PROP_FRAME_HEIGHT, height);
+    if (s.fps > 0) cap.set(cv::CAP_PROP_FPS, s.fps);
+    if (s.bufferSize > 0) cap.set(cv::CAP_PROP_BUFFERSIZE, s.bufferSize);
+}
+
+bool diagnoseCamera(const std::string& request, int width, int height,
+                    const std::function<void(const std::string&)>& log) {
+    const auto candidates = cameraCandidates(request == "auto" ? "0" : request);
+    const std::string device = candidates.empty() ? "/dev/video0" : candidates.front();
+    struct Variant { const char* name; CaptureSettings s; };
+    const Variant variants[] = {
+        {"MJPG + size only (default)", {0, 0}},
+        {"+ fps 30", {30, 0}},
+        {"+ buffers 1", {0, 1}},
+        {"+ buffers 4", {0, 4}},
+        {"+ fps 30 + buffers 4 (old settings)", {30, 4}},
+    };
+    log("[CameraTest] " + device + ", " + std::to_string(width) + "x" + std::to_string(height) +
+        ", OpenCV " + CV_VERSION);
+    bool any = false;
+    for (const auto& v : variants) {
+        cv::VideoCapture cap;
+        std::ostringstream ss;
+        ss << "[CameraTest] " << v.name << ": ";
+        if (!cap.open(device, cv::CAP_V4L2)) {
+            log(ss.str() + "can't open");
+            continue;
+        }
+        applyCaptureSettings(cap, width, height, v.s);
+        const auto t0 = std::chrono::steady_clock::now();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        cv::Mat frame;
+        int good = 0;
+        double firstMs = -1;
+        while (std::chrono::steady_clock::now() - t0 < std::chrono::seconds(6) && good < 10) {
+            bool ok = false;
+            try { ok = cap.read(frame) && !frame.empty(); } catch (const cv::Exception&) {}
+            if (ok) {
+                if (good++ == 0)
+                    firstMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+        }
+        if (good > 0) {
+            ss << "OK, first frame after " << static_cast<int>(firstMs) << " ms, " << frame.cols << "x"
+               << frame.rows << ", " << good << " frames read";
+            any = true;
+        } else {
+            ss << "no frames in 6 s";
+        }
+        log(ss.str());
+        cap.release();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));  // let the driver settle
+    }
+    return any;
+}
+
 std::vector<std::string> processesUsing(const std::string& device) {
     std::vector<std::string> users;
     std::error_code ec;
@@ -97,11 +163,7 @@ CameraProbe probeCamera(const std::string& device, int width, int height, cv::Vi
         if (!cap.open(device, cv::CAP_V4L2)) return p;
         p.opened = true;
         // Same settings openCapture() uses, so the open device can be handed over as is
-        cap.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
-        cap.set(cv::CAP_PROP_FRAME_WIDTH, width);
-        cap.set(cv::CAP_PROP_FRAME_HEIGHT, height);
-        cap.set(cv::CAP_PROP_FPS, 30);
-        cap.set(cv::CAP_PROP_BUFFERSIZE, 4);
+        applyCaptureSettings(cap, width, height);
         // The UltraSemi camera is slow to start: it gives no frames for about a second after
         // the format is set (the working Python capture script sleeps 1.0 s before reading).
         // Wait the same, then keep trying until the timeout.

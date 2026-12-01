@@ -488,6 +488,8 @@ tmux attach -t flagctl
 | `--mode` | `stream` | `live`: V4L2 camera chosen by `--camera`; `stream`: URL in `--rtsp` |
 | `--camera` | `auto` | Live camera: `auto`, an index (`0`, `1`) or a device path (see [Camera](#camera)) |
 | `--list-cameras` | 0 | `1`: print which cameras deliver frames, then exit |
+| `--camera-test` | 0 | `1`: open the camera once per capture-settings variant (size only, + FPS, + buffer counts) and print which deliver frames, then exit |
+| `--cam-fps`, `--cam-buffers` | 0, 0 | Also set the camera FPS / OpenCV buffer count (0 = leave unset; setting them stopped the UltraSemi camera from delivering frames with the Jetson's OpenCV) |
 | `--rtsp` | | Stream URL (`rtsp://...` or `tcp://...`) |
 | `--target` | `../target.png` | Target image. `--targetIndex N` uses `targets/targetImageN.jpg` instead |
 | `--imgWidth`, `--imgHeight` | 1920, 1080 | Camera frame size |

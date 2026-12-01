@@ -24,6 +24,18 @@
 // camera actually used comes from findCamera().
 inline const std::string kPreferredCamera = "/dev/v4l/by-id/usb-UltraSemi_USB3_Video_20210623-video-index0";
 
+// Settings applied after opening a camera, in one place for the camera search and both
+// reconnect paths. Always MJPG at the configured size. FPS and buffer count are only set when
+// non-zero: on the Jetson's OpenCV, setting them on the UltraSemi camera stopped it from
+// delivering frames (--cam-fps / --cam-buffers turn them back on).
+struct CaptureSettings {
+    int fps = 0;          // 0 = camera default
+    int bufferSize = 0;   // 0 = OpenCV default
+};
+CaptureSettings& captureSettings();   // process-wide, set from the command line in main()
+void applyCaptureSettings(cv::VideoCapture& cap, int width, int height,
+                          const CaptureSettings& s = captureSettings());
+
 struct CameraProbe {
     std::string device;   // path that was tried
     std::string stable;   // by-id link for it, or device if there is none
@@ -45,6 +57,12 @@ CameraProbe probeCamera(const std::string& device, int width, int height, cv::Vi
 // Processes (other than this one) that have device open, as "PID (name)". Only processes of
 // the same user are visible without root.
 std::vector<std::string> processesUsing(const std::string& device);
+
+// --camera-test: opens the camera for request once per settings variant (MJPG + size only,
+// + FPS, + buffer counts, ...) and logs which ones deliver frames and how fast. Returns
+// true if at least one variant works.
+bool diagnoseCamera(const std::string& request, int width, int height,
+                    const std::function<void(const std::string&)>& log);
 
 // Returns the first working camera for request, or "" if none. log gets one line per
 // candidate (may be empty). If keepOpen is given, the working camera is left open in it,
