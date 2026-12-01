@@ -335,8 +335,9 @@ void RtspReader::DroneReaderLoop(){
     cv::Mat frame_;
     bool suc;
     logger.log("RtspReader", "test frame 0");
-    while (droppedFrames < 20 && cap->grab() ) {
-        suc = cap->read(frame_);
+    while (droppedFrames < 20) {
+        // safeRead: an exception here (broken first MJPEG frames) would end the capture thread
+        suc = safeRead(*cap, frame_);
         if (!suc || frame_.empty()) {
             {
                 std::ostringstream ss;
@@ -368,7 +369,7 @@ void RtspReader::DroneReaderLoop(){
         // Flush stale frames
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         cv::Mat tmp;
-        for (int i = 0; i < 10; ++i) cap->read(tmp);
+        for (int i = 0; i < 10; ++i) safeRead(*cap, tmp);
 
         logger.log("RtspReader", "Reconnected");
         return true;

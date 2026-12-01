@@ -448,7 +448,7 @@ bool openCapture(const std::string& mode,
             // Flush stale frames
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
             cv::Mat tmp;
-            for (int i = 0; i < 10; ++i) cap.read(tmp);
+            for (int i = 0; i < 10; ++i) safeRead(cap, tmp);
 
             appLogger.log("main", "[CAM] Reconnected");
             return true;
@@ -626,10 +626,9 @@ int main(int argc, char** argv) {
     const std::string cameraRequest = getStr(flags, "--camera", "auto");
     const int imgHeightFlag = getInt(flags, "--imgHeight", 1080);
     const int imgWidthFlag = getInt(flags, "--imgWidth", 1920);
-    // Optional camera settings; off by default because they stopped the UltraSemi camera
-    // from delivering frames with the Jetson's OpenCV (see CameraFinder.h)
-    captureSettings().fps = getInt(flags, "--cam-fps", 0);
-    captureSettings().bufferSize = getInt(flags, "--cam-buffers", 0);
+    // Camera FPS and buffer count (original settings: 30 fps, 4 buffers); 0 = driver default
+    captureSettings().fps = getInt(flags, "--cam-fps", 30);
+    captureSettings().bufferSize = getInt(flags, "--cam-buffers", 4);
     // --camera-test 1: try each capture settings variant on the camera, print the results, exit
     if (getInt(flags, "--camera-test", 0) != 0) {
         const bool ok = diagnoseCamera(cameraRequest, imgWidthFlag, imgHeightFlag,
