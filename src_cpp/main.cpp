@@ -465,23 +465,27 @@ bool openCapture(const std::string& mode,
             }
         }
 
-        cap.release();
-
-        {
-            std::ostringstream ss;
-            ss << "[Camera] Trying " << device;
-            appLogger.log("main", ss.str());
-        }
-
-        if(reconnect()) {
+        if (cap.isOpened()) {
+            // findCamera() left the device open and streaming with the same settings.
+            // Opening it a second time right after closing it can hang on some UVC cameras.
+            appLogger.log("main", "[Camera] Using the device opened by the camera search: " + device);
+        } else {
             {
                 std::ostringstream ss;
-                ss << "[Camera] Opened " << device;
+                ss << "[Camera] Trying " << device;
                 appLogger.log("main", ss.str());
             }
-            // Same as time.sleep(1.0)
-            appLogger.log("main", "Warming up sensor...");
-            std::this_thread::sleep_for(std::chrono::seconds(1));
+
+            if(reconnect()) {
+                {
+                    std::ostringstream ss;
+                    ss << "[Camera] Opened " << device;
+                    appLogger.log("main", ss.str());
+                }
+                // Same as time.sleep(1.0)
+                appLogger.log("main", "Warming up sensor...");
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+            }
         }
 
         cv::Mat frame;
@@ -738,11 +742,13 @@ int main(int argc, char** argv) {
     }
     client.startReceiver();
 
-    // Pick the camera for live mode: first one that actually delivers frames
+    // Pick the camera for live mode: first one that delivers frames of the right size.
+    // The working camera stays open in cap, so it is not opened twice.
+    cv::VideoCapture cap;
     std::string cameraDevice;
     if (mode == "live" && !unrealTest) {
         cameraDevice = findCamera(cameraRequest, imgWidth, imgHeight,
-                                  [&](const std::string& line) { appLogger.log("main", line); });
+                                  [&](const std::string& line) { appLogger.log("main", line); }, &cap);
         if (cameraDevice.empty()) {
             appLogger.log("main", "error: No working camera found for --camera " + cameraRequest);
             return -1;
@@ -751,7 +757,6 @@ int main(int argc, char** argv) {
     }
 
     // Open the selected video source and set the requested resolution.
-    cv::VideoCapture cap;
     if (!openCapture(mode, streamUrl, timer, cap, appLogger,
                      cameraDevice.empty() ? kPreferredCamera : cameraDevice)) {
         {

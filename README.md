@@ -324,15 +324,32 @@ In `--mode live`, the camera is chosen at start-up by `findCamera()`
 
 | `--camera` | Behaviour |
 |---|---|
-| `auto` (default) | Tries, in order: the original camera (`/dev/v4l/by-id/usb-UltraSemi_USB3_Video_20210623-video-index0`), every other USB camera in `/dev/v4l/by-id/`, then `/dev/video0`, `/dev/video1`, ... The first device that opens **and delivers a frame** is used. |
+| `auto` (default) | Tries `/dev/video0`, then `/dev/video1`; the first that opens **and delivers a frame** of the right size is used. Other devices (`/dev/video2`, ...) are never tried, because the drone can carry other cameras. |
 | `0`, `1`, ... | `/dev/video0`, `/dev/video1`, ... |
 | `/dev/...` | That device path |
 
-A device only counts if it returns an image: on the Jetson one USB camera usually creates
-two nodes (`video0` for images, `video1` for metadata), and only one of them gives frames.
-The selected device is stored as its stable `/dev/v4l/by-id/...` name, which the reader
-thread also uses to reconnect, so a replugged camera is found again even if its `videoN`
-number changed. If no camera works, ImageMatcher logs `No working camera found` and exits.
+A device only counts if it delivers a frame of the configured size (`--imgWidth` x
+`--imgHeight`, 1920x1080 by default), because the shared-memory frame buffer only accepts
+that size. This rules out:
+
+- the metadata node of a USB camera (on the Jetson one camera usually creates two nodes,
+  `video0` for images and `video1` for metadata);
+- a camera that is busy, i.e. held by another process (it opens but gives no frames;
+  `fuser /dev/videoN` shows the process);
+- a camera with a different resolution.
+
+A camera at any other device has to be selected explicitly, e.g. `--camera 2` or its
+`/dev/v4l/by-id/...` path.
+
+The working camera is left open and handed to the capture code, so it is not opened a
+second time (re-opening a UVC camera right after closing it can hang). Its stable
+`/dev/v4l/by-id/...` name is also used by the reader thread to reconnect, so a replugged
+camera is found again even if its `videoN` number changed. If no camera works,
+ImageMatcher logs `No working camera found` and exits.
+
+When started from DroneManager, the launch script first stops any ImageMatcher and Python
+matcher still running from an earlier run (e.g. after DroneManager was closed without
+`engel-test-close`), since a leftover process holds the camera and port 9020.
 
 The candidates and the selected camera are written to the log (`[Camera] ...` lines). To
 check the cameras on the Jetson without starting the system:
@@ -346,6 +363,10 @@ check the cameras on the Jetson without starting the system:
 [Camera] /dev/v4l/by-id/usb-UltraSemi_USB3_Video_20210623-video-index0: OK 1920x1080
 Selected: /dev/v4l/by-id/usb-UltraSemi_USB3_Video_20210623-video-index0
 ```
+
+Other results: `can't open`, `opens but gives no frames (busy? ...)` and
+`wrong size 1920x1200, needs 1920x1080`. A manually started ImageMatcher that is still
+running makes the camera busy; it is stopped with `pkill ImageMatcher; pkill -f matches_onnx.py`.
 
 The exit code is 0 when a camera works and 1 when none does. From DroneManager, the
 camera is set with the config key `camera` (see
