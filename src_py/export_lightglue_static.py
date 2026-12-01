@@ -35,6 +35,8 @@ import torch.nn.functional as F
 import onnx
 from onnx import inliner
 
+from fix_onnx_for_trt import fix_model
+
 from lightglue import LightGlue
 
 
@@ -101,8 +103,11 @@ def main():
     m = onnx.load(str(out))
     if m.functions:
         m = inliner.inline_local_functions(m)
-        onnx.save(m, str(out))
+    # TensorRT 10.3 rejects ScatterND with reduction="none" (the default the exporter writes out)
+    fixed = fix_model(m)
+    onnx.save(m, str(out))
     onnx.checker.check_model(str(out))
+    print(f"Removed reduction=\"none\" from {fixed} scatter node(s) for TensorRT")
     print(f"Saved {out}  (K={k}, image {args.width}x{args.height}, layers {args.layers or 9})")
 
 
