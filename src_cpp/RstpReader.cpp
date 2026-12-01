@@ -324,7 +324,7 @@ bool RtspReader::isImageDark(const cv::Mat& image, double threshold)
 
 // Background loop for the local-camera/cv::VideoCapture path (!unreal_test_, used
 // with a live USB camera): first "warms up" by grabbing/discarding up to 20 frames,
-// then loops reading frames, auto-reconnecting to the fixed V4L2 device path (see
+// then loops reading frames, auto-reconnecting to cameraDevice_ (see
 // `reconnect` below) after MAX_FAILS consecutive bad reads, giving up entirely after
 // MAX_TRIALS failed reconnect attempts. Publishes each good frame the same way as
 // readerLoop().
@@ -355,7 +355,7 @@ void RtspReader::DroneReaderLoop(){
         logger.log("RtspReader", "error: Reconnecting to camera...");
         cap->release();
 
-        cap->open("/dev/v4l/by-id/usb-UltraSemi_USB3_Video_20210623-video-index0", cv::CAP_V4L2);
+        cap->open(cameraDevice_, cv::CAP_V4L2);
         if (!cap->isOpened()) {
             logger.log("RtspReader", "error: Reconnect failed");
             return false;

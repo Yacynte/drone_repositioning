@@ -50,6 +50,9 @@ public:
     // already-opened cv::VideoCapture (local camera/RTSP); omit it to use the
     // Unreal Engine TCP frame feed instead (see unreal_test_).
     void start(cv::VideoCapture* externalCap = nullptr);
+    // V4L2 device the live-camera loop reopens after repeated read failures
+    // (from findCamera(); defaults to kPreferredCamera).
+    void setCameraDevice(const std::string& device) { cameraDevice_ = device; }
     // Signals the reader thread to stop and joins it.
     void stop();
     // Writes the latest colour frame to imageEnd<start_time>.png (once).
@@ -121,6 +124,7 @@ private:
     size_t frameSize_;
     bool unreal_test_;
     cv::VideoCapture* cap = nullptr;
+    std::string cameraDevice_ = "/dev/v4l/by-id/usb-UltraSemi_USB3_Video_20210623-video-index0";
     std::string ip;
     int port;
     std::thread thread_;

@@ -21,6 +21,7 @@ add_executable(ImageMatcher
     src_cpp/RstpReader.cpp
     src_cpp/Utils.cpp
     src_cpp/Logger.cpp
+    src_cpp/CameraFinder.cpp
 )
 
 target_link_libraries(ImageMatcher ${OpenCV_LIBS} Eigen3::Eigen)

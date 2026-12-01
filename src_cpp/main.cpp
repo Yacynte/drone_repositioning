@@ -23,6 +23,7 @@
 #include "Utils.h"
 #include "Matches.hpp"
 #include "Logger.h"
+#include "CameraFinder.h"
 
 #include <opencv2/opencv.hpp>
 #include <cmath>
@@ -417,7 +418,7 @@ struct VectorController {
 };
 
 // Open either a local camera or remote stream depending on the selected mode.
-// mode == "live": opens the fixed V4L2 device below and blocks (up to t seconds)
+// mode == "live": opens the V4L2 camera `device` (from findCamera()) and blocks (up to t seconds)
 //   warming it up until WARMUP_GOOD_FRAMES consecutive good frames are read.
 // mode == "stream" with a TCP url: does nothing here — RtspReader handles that
 //   connection itself once started.
@@ -427,11 +428,9 @@ bool openCapture(const std::string& mode,
                  const std::string& streamUrl,
                  int t,
                  cv::VideoCapture& cap,
-                 Logger& appLogger) {
+                 Logger& appLogger,
+                 const std::string& device = kPreferredCamera) {
     if (mode == "live") {
-        // NOTE: hardcoded to this specific USB camera's by-id device path. If the
-        // camera hardware changes, this needs to change too (or be made a CLI flag).
-        std::string device = "/dev/v4l/by-id/usb-UltraSemi_USB3_Video_20210623-video-index0";
 
         auto reconnect = [&]() -> bool {
             appLogger.log("main", "error: [CAM] Reconnecting to camera...");
@@ -623,7 +622,17 @@ int main(int argc, char** argv) {
     const std::string streamUrl = getStr(flags, "--rtsp", "rtsp://10.116.88.38:8554/mystream");
     const std::string onnx_matches = expandUser(getStr(flags, "--onnx_matches", "~/drone_repositioning/src_py/matches_onnx.py"));
     const std::string memoryName = getStr(flags, "--memory", "/sp_sg_matches");
-    const int cameraIndex = getInt(flags, "--camera", 0);
+    // --camera auto | <N> | <device path>: which V4L2 camera --mode live uses (see CameraFinder.h)
+    const std::string cameraRequest = getStr(flags, "--camera", "auto");
+    const int imgHeightFlag = getInt(flags, "--imgHeight", 1080);
+    const int imgWidthFlag = getInt(flags, "--imgWidth", 1920);
+    // --list-cameras 1: print which cameras work, then exit (no logs, no network)
+    if (getInt(flags, "--list-cameras", 0) != 0) {
+        const std::string found = findCamera(cameraRequest, imgWidthFlag, imgHeightFlag,
+                                             [](const std::string& line) { std::cout << line << std::endl; });
+        std::cout << (found.empty() ? "No working camera found" : "Selected: " + found) << std::endl;
+        return found.empty() ? 1 : 0;
+    }
     const bool unrealTest = (getInt(flags, "--unreal", 0) != 0);
     // Translation error source driving the gate: "parallax" (PNEC t + median parallax,
     // TranslationGate), "flow" (option 1: signed fit of the de-rotated match
@@ -729,9 +738,22 @@ int main(int argc, char** argv) {
     }
     client.startReceiver();
 
+    // Pick the camera for live mode: first one that actually delivers frames
+    std::string cameraDevice;
+    if (mode == "live" && !unrealTest) {
+        cameraDevice = findCamera(cameraRequest, imgWidth, imgHeight,
+                                  [&](const std::string& line) { appLogger.log("main", line); });
+        if (cameraDevice.empty()) {
+            appLogger.log("main", "error: No working camera found for --camera " + cameraRequest);
+            return -1;
+        }
+        appLogger.log("main", "[Camera] Using " + cameraDevice);
+    }
+
     // Open the selected video source and set the requested resolution.
     cv::VideoCapture cap;
-    if (!openCapture(mode, streamUrl, timer, cap, appLogger)) {
+    if (!openCapture(mode, streamUrl, timer, cap, appLogger,
+                     cameraDevice.empty() ? kPreferredCamera : cameraDevice)) {
         {
             std::ostringstream ss;
             ss << "error: Cannot open input source for mode '" << mode << "'.";
@@ -748,6 +770,7 @@ int main(int argc, char** argv) {
 
     // Create the RTSP reader and start it, using Unreal mode if configured.
     RtspReader reader(appLogger, logImages, streamUrl, imgWidth, imgHeight, unrealTest);
+    if (!cameraDevice.empty()) reader.setCameraDevice(cameraDevice);  // used to reconnect
     {
         std::ostringstream ss;
         ss << "Unreal test: " << unrealTest;
@@ -757,10 +780,6 @@ int main(int argc, char** argv) {
         reader.start();
     } else {
         reader.start(&cap);
-    }
-    std::string cam = std::to_string(cameraIndex);
-    if (mode == "stream" ) {
-       cam = streamUrl;
     }
     std::this_thread::sleep_for(std::chrono::seconds(5));
     if (targetImageIndex != -1){
