@@ -334,12 +334,16 @@ that size. This rules out:
 
 - the metadata node of a USB camera (on the Jetson one camera usually creates two nodes,
   `video0` for images and `video1` for metadata);
-- a camera that is busy, i.e. held by another process (it opens but gives no frames;
-  `fuser /dev/videoN` shows the process);
+- a camera that is busy, i.e. held by another process (it opens but gives no frames; the
+  log line names the process, e.g. `in use by process 1234 (python3)`);
 - a camera with a different resolution.
 
 A camera at any other device has to be selected explicitly, e.g. `--camera 2` or its
 `/dev/v4l/by-id/...` path.
+
+The UltraSemi camera is slow to start and delivers no frames for about a second after its
+format is set. Each candidate is therefore given 1 s after opening, then up to 5 s more for
+a first frame, so the search takes a few seconds before the system is ready.
 
 The working camera is left open and handed to the capture code, so it is not opened a
 second time (re-opening a UVC camera right after closing it can hang). Its stable

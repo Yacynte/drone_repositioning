@@ -4,8 +4,11 @@
 #include <cctype>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <thread>
+
+#include <unistd.h>
 
 #include <opencv2/videoio.hpp>
 
@@ -62,7 +65,30 @@ std::vector<std::string> cameraCandidates(const std::string& request) {
     return list;
 }
 
-CameraProbe probeCamera(const std::string& device, int width, int height, cv::VideoCapture& cap, int tries) {
+std::vector<std::string> processesUsing(const std::string& device) {
+    std::vector<std::string> users;
+    std::error_code ec;
+    const fs::path target = fs::canonical(device, ec);
+    if (ec) return users;
+    const std::string self = std::to_string(::getpid());
+    for (const auto& proc : fs::directory_iterator("/proc", ec)) {
+        const std::string pid = proc.path().filename().string();
+        if (!isNumber(pid) || pid == self) continue;
+        std::error_code ec2;
+        for (const auto& fd : fs::directory_iterator(proc.path() / "fd", ec2)) {  // other users' processes: no access, skipped
+            std::error_code ec3;
+            if (fs::read_symlink(fd.path(), ec3) == target && !ec3) {
+                std::string comm;
+                std::ifstream(proc.path() / "comm") >> comm;
+                users.push_back(pid + " (" + comm + ")");
+                break;
+            }
+        }
+    }
+    return users;
+}
+
+CameraProbe probeCamera(const std::string& device, int width, int height, cv::VideoCapture& cap, int timeoutMs) {
     CameraProbe p;
     p.device = device;
     p.stable = stableName(device);
@@ -76,14 +102,19 @@ CameraProbe probeCamera(const std::string& device, int width, int height, cv::Vi
         cap.set(cv::CAP_PROP_FRAME_HEIGHT, height);
         cap.set(cv::CAP_PROP_FPS, 30);
         cap.set(cv::CAP_PROP_BUFFERSIZE, 4);
+        // The UltraSemi camera is slow to start: it gives no frames for about a second after
+        // the format is set (the working Python capture script sleeps 1.0 s before reading).
+        // Wait the same, then keep trying until the timeout.
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
         cv::Mat frame;
-        for (int i = 0; i < tries && !p.gotFrame; ++i) {
+        while (!p.gotFrame && std::chrono::steady_clock::now() < deadline) {
             if (cap.read(frame) && !frame.empty()) {
                 p.gotFrame = true;
                 p.width = frame.cols;
                 p.height = frame.rows;
             } else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
         }
     } catch (const cv::Exception&) {
@@ -108,8 +139,16 @@ std::string findCamera(const std::string& request, int width, int height,
             if (!p.opened) {
                 ss << ": can't open";
             } else if (!p.gotFrame) {
-                ss << ": opens but gives no frames (busy? another process may be using it, check: fuser "
-                   << device << ")";
+                ss << ": opens but gives no frames";
+                const auto users = processesUsing(device);
+                if (!users.empty()) {
+                    ss << " - in use by process";
+                    for (const auto& u : users) ss << " " << u;
+                    ss << " (stop it, or run: fuser -k " << device << ")";
+                } else {
+                    ss << " - no other process of this user holds it (check: sudo fuser -v " << device
+                       << "; else replug the camera)";
+                }
             } else if (!p.ok(width, height)) {
                 ss << ": wrong size " << p.width << "x" << p.height << ", needs " << width << "x" << height
                    << " (--imgWidth/--imgHeight)";

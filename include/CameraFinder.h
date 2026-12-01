@@ -37,9 +37,14 @@ struct CameraProbe {
 std::vector<std::string> cameraCandidates(const std::string& request);
 
 // Opens device into cap with the capture settings ImageMatcher uses (V4L2, MJPG, width x
-// height, 30 fps) and reads up to `tries` frames. cap stays open only if the probe is ok().
+// height, 30 fps), waits 1 s for the camera to start, then up to timeoutMs more for a first
+// frame. cap stays open only if the probe is ok().
 CameraProbe probeCamera(const std::string& device, int width, int height, cv::VideoCapture& cap,
-                        int tries = 15);
+                        int timeoutMs = 5000);
+
+// Processes (other than this one) that have device open, as "PID (name)". Only processes of
+// the same user are visible without root.
+std::vector<std::string> processesUsing(const std::string& device);
 
 // Returns the first working camera for request, or "" if none. log gets one line per
 // candidate (may be empty). If keepOpen is given, the working camera is left open in it,
